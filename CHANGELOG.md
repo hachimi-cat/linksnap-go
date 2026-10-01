@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.0
+- `Client.API`: the webhook delivery log — `WebhooksDeliveries(ctx, &WebhooksDeliveriesArgs{...})`, `WebhooksGetDeliveries(ctx, id)` (with every attempt), `WebhooksDeliveriesRetry(ctx, id)` — and `WebhooksEventTypes(ctx)` (the event catalog). LinkSnap now retries a failed delivery 1 min, 5 min, 25 min, 2 h and 12 h later and switches off an endpoint that keeps failing for a day; endpoints carry `consecutiveFailures`, `failingSince`, `disabledAt`, `disabledReason`, and `events` takes prefixes (`linksnap.link.*`).
+
 ## 0.3.0
 - File uploads: `Client.API.QrCodesUploadLogo(ctx, &QrCodesUploadLogoArgs{Logo: FormFile{Name, Content}})` sends the logo as `multipart/form-data` (it was generated with no input and could not upload anything), with the client's credential, 401 refresh and envelope handling. The part is typed from `Name` (`logo.png` → `image/png`), which the API checks (PNG, JPEG or SVG).
 
