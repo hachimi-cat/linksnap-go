@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 )
 
 // ClientOptions configures NewClient.
@@ -13,9 +15,9 @@ type ClientOptions struct {
 	// Session, when set, auto-attaches its Bearer token to every request
 	// and refreshes on 401 (single-flight).
 	Session *Session
-	// APIKey is the fallback Bearer token used when no Session is set
-	// (and no per-call AuthToken is passed). Suitable for CI / headless
-	// runs.
+	// APIKey is the workspace's API key (lsk_live_…), used when no Session is set
+	// (and no per-call AuthToken is passed). Suitable for CI / headless runs. It is
+	// sent as `Authorization: ApiKey <key>`, which is what the server reads.
 	APIKey string
 	// HTTP is the underlying http.Client. Defaults to http.DefaultClient.
 	HTTP *http.Client
@@ -27,7 +29,13 @@ type ClientOptions struct {
 // Workspace, APIKeys, Account) plus an unauthenticated Health() call.
 type Client struct {
 	BaseURL string
-	API     *APIClient
+	// API has every feature route, one method each (generated from the API spec:
+	// api_generated.go), sent like every other call — plus Get/Post/Patch/Put/Delete,
+	// the raw HTTP verbs, for anything else.
+	API *GeneratedAPI
+	// Raw is the low-level client every call goes through: the session or API key,
+	// the 401 refresh and the envelope unwrap.
+	Raw *APIClient
 
 	Links     *LinksResource
 	Stats     *StatsResource
@@ -52,7 +60,8 @@ func NewClient(opts ClientOptions) *Client {
 		HTTP:         opts.HTTP,
 		DefaultToken: opts.APIKey,
 	})
-	c := &Client{BaseURL: base, API: api}
+	c := &Client{BaseURL: base, Raw: api}
+	c.API = &GeneratedAPI{c: c}
 	c.Links = &LinksResource{api: api}
 	c.Stats = &StatsResource{api: api}
 	c.QR = &QRResource{api: api}
@@ -73,10 +82,60 @@ type HealthStatus struct {
 // Health calls the unauthenticated /api/v1/health endpoint.
 func (c *Client) Health(ctx context.Context) (*HealthStatus, error) {
 	var out HealthStatus
-	if err := c.API.Get(ctx, "/api/v1/health", &out, nil); err != nil {
+	if err := c.Raw.Get(ctx, "/api/v1/health", &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// apigenRequest is the call behind Client.API (api_generated.go): the same session or
+// API key, 401 refresh and envelope handling as every hand-written method.
+func (c *Client) apigenRequest(ctx context.Context, method, path string, query url.Values, body map[string]any) (json.RawMessage, error) {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var payload any
+	if body != nil {
+		payload = body
+	}
+	var out json.RawMessage
+	if err := c.Raw.Do(ctx, strings.ToUpper(method), path, payload, &out, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// rawClient is how the raw verbs on GeneratedAPI reach the client's APIClient.
+func (c *Client) rawClient() *APIClient { return c.Raw }
+
+func (a *GeneratedAPI) raw() *APIClient {
+	return a.c.(interface{ rawClient() *APIClient }).rawClient()
+}
+
+// Get sends a GET to any path with the client's credentials and decodes the envelope's
+// data into out (the escape hatch next to the generated methods).
+func (a *GeneratedAPI) Get(ctx context.Context, path string, out any, opts *RequestOptions) error {
+	return a.raw().Get(ctx, path, out, opts)
+}
+
+// Post sends a POST with a JSON body; see Get.
+func (a *GeneratedAPI) Post(ctx context.Context, path string, body, out any, opts *RequestOptions) error {
+	return a.raw().Post(ctx, path, body, out, opts)
+}
+
+// Patch sends a PATCH with a JSON body; see Get.
+func (a *GeneratedAPI) Patch(ctx context.Context, path string, body, out any, opts *RequestOptions) error {
+	return a.raw().Patch(ctx, path, body, out, opts)
+}
+
+// Put sends a PUT with a JSON body; see Get.
+func (a *GeneratedAPI) Put(ctx context.Context, path string, body, out any, opts *RequestOptions) error {
+	return a.raw().Put(ctx, path, body, out, opts)
+}
+
+// Delete sends a DELETE; see Get.
+func (a *GeneratedAPI) Delete(ctx context.Context, path string, out any, opts *RequestOptions) error {
+	return a.raw().Delete(ctx, path, out, opts)
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────
@@ -466,15 +525,18 @@ func (r *BillingResource) Invoices(ctx context.Context, q BillingInvoicesQuery, 
 	return out, nil
 }
 
-// CheckoutResult is the Plugipay-hosted checkout URL.
+// CheckoutResult is the Plugipay-hosted checkout the buyer pays at.
 type CheckoutResult struct {
-	URL string `json:"url"`
+	CheckoutURL    string `json:"checkoutUrl"`
+	SessionID      string `json:"sessionId"`
+	SubscriptionID string `json:"subscriptionId"`
+	InvoiceID      string `json:"invoiceId"`
 }
 
 // Checkout creates a hosted checkout session for a given plan.
 func (r *BillingResource) Checkout(ctx context.Context, planID, authToken string) (*CheckoutResult, error) {
 	var out CheckoutResult
-	if err := r.api.Post(ctx, "/api/v1/billing/checkout", map[string]any{"planId": planID}, &out, tokOpts(authToken)); err != nil {
+	if err := r.api.Post(ctx, "/api/v1/billing/checkout", map[string]any{"plan": planID}, &out, tokOpts(authToken)); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -492,7 +554,7 @@ func (r *BillingResource) Cancel(ctx context.Context, authToken string) (map[str
 // Downgrade schedules a downgrade to a cheaper plan at period end.
 func (r *BillingResource) Downgrade(ctx context.Context, planID, authToken string) (map[string]any, error) {
 	var out map[string]any
-	if err := r.api.Post(ctx, "/api/v1/billing/downgrade", map[string]any{"planId": planID}, &out, tokOpts(authToken)); err != nil {
+	if err := r.api.Post(ctx, "/api/v1/billing/downgrade", map[string]any{"plan": planID}, &out, tokOpts(authToken)); err != nil {
 		return nil, err
 	}
 	return out, nil

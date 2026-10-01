@@ -27,7 +27,7 @@ import (
 
 func main() {
     c := linksnap.NewClient(linksnap.ClientOptions{
-        APIKey: "lk_live_xxx",
+        APIKey: "lsk_live_xxx",
     })
     link, err := c.Links.Create(context.Background(), linksnap.LinksCreateInput{
         URL: "https://forjio.com",

@@ -47,7 +47,7 @@ func TestNewClient_Defaults(t *testing.T) {
 	if c.BaseURL != "https://linksnap.forjio.com" {
 		t.Fatalf("default base URL = %q, want https://linksnap.forjio.com", c.BaseURL)
 	}
-	if c.API == nil || c.Links == nil || c.Stats == nil || c.QR == nil ||
+	if c.API == nil || c.Raw == nil || c.Links == nil || c.Stats == nil || c.QR == nil ||
 		c.Tags == nil || c.Domains == nil || c.Billing == nil ||
 		c.Workspace == nil || c.Workspace.Members == nil ||
 		c.APIKeys == nil || c.Account == nil {
@@ -57,8 +57,8 @@ func TestNewClient_Defaults(t *testing.T) {
 
 func TestNewClient_TrimsTrailingSlash(t *testing.T) {
 	c := NewClient(ClientOptions{BaseURL: "https://api.example.com/"})
-	if c.API.BaseURL != "https://api.example.com" {
-		t.Fatalf("trailing slash not trimmed: %q", c.API.BaseURL)
+	if c.Raw.BaseURL != "https://api.example.com" {
+		t.Fatalf("trailing slash not trimmed: %q", c.Raw.BaseURL)
 	}
 }
 
@@ -346,7 +346,7 @@ func TestBillingCheckoutAndUsage(t *testing.T) {
 	c, srv := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/billing/checkout":
-			w.Write(envelopeWrap(map[string]any{"url": "https://pay.example/123"}))
+			w.Write(envelopeWrap(map[string]any{"checkoutUrl": "https://pay.example/123"}))
 		case "/api/v1/billing/usage":
 			w.Write(envelopeWrap(map[string]any{
 				"linksCreated": 12, "monthlyClickLimit": 5000,
@@ -362,8 +362,8 @@ func TestBillingCheckoutAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout err: %v", err)
 	}
-	if co.URL != "https://pay.example/123" {
-		t.Fatalf("url = %s", co.URL)
+	if co.CheckoutURL != "https://pay.example/123" {
+		t.Fatalf("url = %s", co.CheckoutURL)
 	}
 	u, err := c.Billing.Usage(context.Background(), "")
 	if err != nil {
@@ -565,5 +565,23 @@ func TestStripBearer(t *testing.T) {
 		if got := stripBearer(in); got != want {
 			t.Errorf("stripBearer(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The server reads `plan` for a checkout and answers with the hosted checkout's URL.
+func TestBillingCheckoutSendsPlan(t *testing.T) {
+	var body map[string]any
+	c, srv := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		w.Write(envelopeWrap(map[string]any{"checkoutUrl": "https://plugipay.com/c/cs_1", "sessionId": "cs_1"}))
+	}, "lsk_live_abc")
+	defer srv.Close()
+	out, err := c.Billing.Checkout(context.Background(), "PRO", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["plan"] != "PRO" || out.CheckoutURL != "https://plugipay.com/c/cs_1" || out.SessionID != "cs_1" {
+		t.Fatalf("sent %v, got %+v", body, out)
 	}
 }

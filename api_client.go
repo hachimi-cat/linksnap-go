@@ -12,7 +12,7 @@ import (
 )
 
 // APIClient is the typed HTTP client every resource calls into. Mirrors
-// the Python SDK's ApiClient: Bearer auth, proactive refresh, reactive
+// the Python SDK's ApiClient: Bearer auth (an API key as `ApiKey <key>`), proactive refresh, reactive
 // single retry on 401 with a refresh in between, Forjio envelope
 // (data/error/meta) unwrap.
 type APIClient struct {
@@ -20,8 +20,8 @@ type APIClient struct {
 	Session          *Session
 	HTTP             *http.Client
 	RefreshBufferSec int64
-	// DefaultToken is used as the Bearer when no Session is set and the
-	// caller did not pass a per-call token. Typically a long-lived API key.
+	// DefaultToken is used when no Session is set and the caller did not pass a
+	// per-call token. Typically the workspace's API key (sent as `ApiKey <key>`).
 	DefaultToken string
 }
 
@@ -181,7 +181,7 @@ func (c *APIClient) send(ctx context.Context, method, path string, body any, opt
 		}
 	}
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", authorizationHeader(token))
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
@@ -190,6 +190,16 @@ func (c *APIClient) send(ctx context.Context, method, path string, body any, opt
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
 	return res, raw, nil
+}
+
+// authorizationHeader sends a LinkSnap API key (lsk_live_… / lsk_test_…) as
+// `ApiKey <key>`, which is what the server reads, and a session / OIDC access token as
+// `Bearer <token>`.
+func authorizationHeader(token string) string {
+	if strings.HasPrefix(token, "lsk_") {
+		return "ApiKey " + token
+	}
+	return "Bearer " + token
 }
 
 // envelope is the standard Forjio `{data, error, meta}` wrapper.
