@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 )
@@ -16,6 +17,8 @@ import (
 // or the JSON body. It returns the envelope's data, as JSON.
 type apigenTransport interface {
 	apigenRequest(ctx context.Context, method, path string, query url.Values, body map[string]any) (json.RawMessage, error)
+	// apigenForm sends a file upload: the form fields and the files as multipart/form-data.
+	apigenForm(ctx context.Context, method, path string, query url.Values, form map[string]string, files map[string]FormFile) (json.RawMessage, error)
 }
 
 // GeneratedAPI has all 52 feature routes of the LinkSnap API, one method each
@@ -27,6 +30,12 @@ type GeneratedAPI struct{ c apigenTransport }
 
 // Ptr returns a pointer to v, for the optional fields of the *Args structs.
 func Ptr[T any](v T) *T { return &v }
+
+// FormFile is a file for an upload: the file name it is sent under, and its content.
+type FormFile struct {
+	Name    string
+	Content io.Reader
+}
 
 // AuditLogListArgs are the inputs of GeneratedAPI.AuditLogList.
 type AuditLogListArgs struct {
@@ -772,9 +781,24 @@ func (a *GeneratedAPI) QrCodesUpdate(ctx context.Context, id string, p *QrCodesU
 	return a.c.apigenRequest(ctx, "PATCH", path, nil, payload)
 }
 
-// QrCodesUploadLogo calls POST /api/v1/qr-codes/upload-logo: Upload logo for QR code center — PRO and BUSINESS only.
-func (a *GeneratedAPI) QrCodesUploadLogo(ctx context.Context) (json.RawMessage, error) {
-	return a.c.apigenRequest(ctx, "POST", "/api/v1/qr-codes/upload-logo", nil, nil)
+// QrCodesUploadLogoArgs are the inputs of GeneratedAPI.QrCodesUploadLogo.
+type QrCodesUploadLogoArgs struct {
+	// Logo is "logo" in the form, required. The file to upload.
+	Logo FormFile `form:"logo"`
+}
+
+// QrCodesUploadLogo calls POST /api/v1/qr-codes/upload-logo: Upload a logo for the QR code's center (on plans with qrLogoEnabled — every plan today).
+func (a *GeneratedAPI) QrCodesUploadLogo(ctx context.Context, p *QrCodesUploadLogoArgs) (json.RawMessage, error) {
+	if p == nil {
+		p = &QrCodesUploadLogoArgs{}
+	}
+	form := map[string]string{}
+	files := map[string]FormFile{}
+	if p.Logo.Content == nil {
+		return nil, apigenMissing("QrCodesUploadLogo", "Logo")
+	}
+	files["logo"] = p.Logo
+	return a.c.apigenForm(ctx, "POST", "/api/v1/qr-codes/upload-logo", nil, form, files)
 }
 
 // TagsCreateArgs are the inputs of GeneratedAPI.TagsCreate.

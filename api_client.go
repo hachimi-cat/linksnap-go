@@ -153,20 +153,25 @@ func (c *APIClient) send(ctx context.Context, method, path string, body any, opt
 		}
 	}
 	var reqBody io.Reader
-	if body != nil {
+	contentType := ""
+	if raw, ok := body.(rawBody); ok {
+		reqBody = bytes.NewReader(raw.data)
+		contentType = raw.contentType
+	} else if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
 			return nil, nil, newErr("SERIALIZE_FAILED", err.Error())
 		}
 		reqBody = bytes.NewReader(buf)
+		contentType = "application/json"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
 	if err != nil {
 		return nil, nil, newErr("REQUEST_BUILD_FAILED", err.Error())
 	}
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range opts.Headers {
 		req.Header.Set(k, v)
@@ -190,6 +195,14 @@ func (c *APIClient) send(ctx context.Context, method, path string, body any, opt
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
 	return res, raw, nil
+}
+
+// rawBody is a request body sent as it is under its own Content-Type (a multipart file
+// upload) instead of as JSON. Its bytes are read afresh on each attempt, so the 401 retry
+// sends the same body.
+type rawBody struct {
+	contentType string
+	data        []byte
 }
 
 // authorizationHeader sends a LinkSnap API key (lsk_live_… / lsk_test_…) as

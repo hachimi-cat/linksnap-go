@@ -1,10 +1,18 @@
 package linksnap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -103,6 +111,66 @@ func (c *Client) apigenRequest(ctx context.Context, method, path string, query u
 		return nil, err
 	}
 	return out, nil
+}
+
+// apigenForm sends a file upload behind Client.API (api_generated.go): the form fields and
+// the files as multipart/form-data, with the same credentials, 401 refresh and envelope
+// handling as apigenRequest. A file's part carries the type its name implies (the server
+// takes a QR logo by type: PNG, JPEG or SVG), else application/octet-stream.
+func (c *Client) apigenForm(ctx context.Context, method, path string, query url.Values, form map[string]string, files map[string]FormFile) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for _, k := range sortedKeys(form) {
+		if err := w.WriteField(k, form[k]); err != nil {
+			return nil, newErr("SERIALIZE_FAILED", err.Error())
+		}
+	}
+	for _, k := range sortedKeys(files) {
+		f := files[k]
+		name := f.Name
+		if name == "" {
+			name = k
+		}
+		ctype := mime.TypeByExtension(filepath.Ext(name))
+		if ctype == "" {
+			ctype = "application/octet-stream"
+		}
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoteEscaper.Replace(k), quoteEscaper.Replace(filepath.Base(name))))
+		h.Set("Content-Type", ctype)
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return nil, newErr("SERIALIZE_FAILED", err.Error())
+		}
+		if f.Content != nil {
+			if _, err := io.Copy(part, f.Content); err != nil {
+				return nil, newErr("SERIALIZE_FAILED", err.Error())
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, newErr("SERIALIZE_FAILED", err.Error())
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var out json.RawMessage
+	body := rawBody{contentType: w.FormDataContentType(), data: buf.Bytes()}
+	if err := c.Raw.Do(ctx, strings.ToUpper(method), path, body, &out, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // rawClient is how the raw verbs on GeneratedAPI reach the client's APIClient.
